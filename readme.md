@@ -17,7 +17,7 @@ Está basado en **[Mark LVII de FatihMakes](https://github.com/FatihMakes/Mark-L
   y lo envía solo.
 - **Holograma flotante**: un núcleo animado y transparente que reacciona cuando hablas,
   piensas o habla JARVIS. Lo puedes arrastrar a cualquier lado y cambiarle el tamaño con la rueda del mouse.
-- **Panel holográfico** (se abre al iniciar, con doble clic en el holograma o desde la barra
+- **Panel holográfico** (con doble clic en el holograma o desde la barra
   de tareas): memoria, herramientas, CPU/RAM/batería, lo que ve en pantalla y una caja de texto.
 - **Di "detente"** (o "stop", "cállate", "silencio", "basta") mientras habla y se calla
   al instante. Lo reconoce sin internet, con Vosk.

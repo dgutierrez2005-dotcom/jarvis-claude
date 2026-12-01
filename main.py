@@ -3149,7 +3149,7 @@ def main():
     try:
         _holo.attach(ui, (_cfg0.get("assistant_name") or "JARVIS").strip())
         # The full web panel opens on demand (double-click the hologram).
-        _holo.start(open_window=bool(_cfg0.get("holo_panel_on_start", True)))
+        _holo.start(open_window=bool(_cfg0.get("holo_panel_on_start", False)))
         # Holographic-only: a floating, draggable hologram is the interface; the
         # classic window stays minimised (not painted) as a fallback.
         if (_cfg0.get("holo_ui", True) and _cfg0.get("holo_only", True)
