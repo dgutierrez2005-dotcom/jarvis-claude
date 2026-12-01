@@ -17,6 +17,8 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -51,8 +53,51 @@ PLUGIN = {
 _ROOT = Path(__file__).resolve().parent.parent             # the JARVIS folder
 _WORK = _ROOT / "workspace"
 _OUT = _WORK / "ultima_respuesta_claude.md"
+_HISTORY = _WORK / "conversacion_con_claude.md"
+_SID_FILE = _WORK / ".claude_session_id"
+_ERR_LOG = _WORK / "errores_claude.log"
 _TIMEOUT_S = 420
 _SPEAK_CHARS = 900
+_LOCK = threading.Lock()
+
+
+def _session_id() -> str | None:
+    try:
+        sid = _SID_FILE.read_text(encoding="utf-8").strip()
+        return sid or None
+    except Exception:
+        return None
+
+
+def _new_session_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _save_session_id(sid: str | None) -> None:
+    if sid:
+        try:
+            _SID_FILE.write_text(sid, encoding="utf-8")
+        except Exception:
+            pass
+
+
+def _latest_session_id() -> str | None:
+    """Id of the newest Claude Code conversation kept for the workspace folder."""
+    proj = Path.home() / ".claude" / "projects"
+    key = "".join(c if c.isalnum() else "-" for c in str(_WORK))
+    files = sorted((proj / key).glob("*.jsonl"), key=lambda p: p.stat().st_mtime) \
+        if (proj / key).exists() else []
+    return files[-1].stem if files else None
+
+
+def _log_error(cmd, proc) -> None:
+    try:
+        flag = next((a for a in cmd if a in ("--resume", "--continue", "--session-id")), "")
+        with _ERR_LOG.open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {flag} rc={proc.returncode} "
+                    f"out={len(proc.stdout or '')} err={(proc.stderr or '').strip()[:400]}\n")
+    except Exception:
+        pass
 
 _SYSTEM_TMPL = (
     "Te llama JARVIS, el asistente de voz de {u}, con un pedido dictado por voz. "
@@ -160,22 +205,33 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
 
     base = [exe, "-p", task, "--output-format", "text", "--allowedTools", _ALLOWED,
             "--append-system-prompt", _system() + _memory_context()]
-    # --continue keeps one running conversation with Claude, so it remembers what
-    # was asked before. Fall back to a fresh one if there is nothing to continue.
-    try:
-        proc = None
-        for cmd in (base + ["--continue"], base):
-            proc = subprocess.run(
-                cmd, cwd=_WORK, capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=_TIMEOUT_S,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            if proc.returncode == 0 and (proc.stdout or "").strip():
-                break
-    except subprocess.TimeoutExpired:
-        return "Claude tardó demasiado en responder. Prueba con un pedido más corto."
-    except Exception as e:
-        return f"No pude hablar con Claude: {e}"
+    # One fixed conversation with Claude (its id is saved in workspace), so Claude
+    # remembers every earlier request. --continue alone sometimes started a fresh
+    # chat and Claude forgot what JARVIS had just asked, which made JARVIS loop.
+    # Calls are serialised: two at once would fork the conversation.
+    with _LOCK:
+        sid = _session_id()
+        attempts = ([base + ["--resume", sid]] if sid else []) + \
+                   [base + ["--continue"], base + ["--session-id", _new_session_id()]]
+        try:
+            proc = None
+            for cmd in attempts:
+                proc = subprocess.run(
+                    cmd, cwd=_WORK, capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=_TIMEOUT_S,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if proc.returncode == 0 and (proc.stdout or "").strip():
+                    if "--session-id" in cmd:
+                        _save_session_id(cmd[cmd.index("--session-id") + 1])
+                    elif "--continue" in cmd:
+                        _save_session_id(_latest_session_id())
+                    break
+                _log_error(cmd, proc)
+        except subprocess.TimeoutExpired:
+            return "Claude tardó demasiado en responder. Prueba con un pedido más corto."
+        except Exception as e:
+            return f"No pude hablar con Claude: {e}"
 
     out = (proc.stdout or "").strip()
     err = (proc.stderr or "").strip()
@@ -188,9 +244,12 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
 
     out = _absorb_memories(out)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    entry = f"# Pedido ({stamp})\n\n{task}\n\n# Respuesta de Claude\n\n{out}\n"
     try:
-        _OUT.write_text(f"# Pedido ({stamp})\n\n{task}\n\n# Respuesta de Claude\n\n{out}\n",
-                        encoding="utf-8")
+        _OUT.write_text(entry, encoding="utf-8")
+        # Full, readable history of everything JARVIS and Claude said to each other.
+        with _HISTORY.open("a", encoding="utf-8") as f:
+            f.write(entry.replace("# ", "## ") + "\n---\n\n")
     except Exception:
         pass
 

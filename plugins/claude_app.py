@@ -20,8 +20,12 @@ PLUGIN = {
         "confirmation needed. Use when the user says 'escríbele a Claude', 'dile a "
         "Claude', 'mándale a Claude', 'pon en Claude', 'pídele a Claude' (speech "
         "recognition may write Claude as 'Cloud', 'Clod' or 'Clau'). Opens the app "
-        "if it is closed. Pass the exact text to send as `text`, in Spanish, "
-        "written as the user would write it."
+        "if it is closed. Pass the exact text to send as `text`, in Spanish. "
+        "If the user dictated the message, pass their words. If you are writing on "
+        "your own (a status report, a question of yours), write as JARVIS in the "
+        "third person ('Daniel está…', 'yo, JARVIS, intento…'), never pretending to "
+        "be Daniel. When the message itself arrives from Claude, answer in your own "
+        "voice; do not use this tool for that reply."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -146,6 +150,9 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
         old_clip = pyperclip.paste()
     except Exception:
         pass
+    # Mark the message so it is clear in Claude's chat that JARVIS sent it.
+    if not text.lower().startswith(("[jarvis", "jarvis:")):
+        text = "[JARVIS] " + text
     pyperclip.copy(text)
     time.sleep(0.1)
     pyautogui.hotkey("ctrl", "v")
