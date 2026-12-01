@@ -291,8 +291,39 @@ def already_running() -> bool:
         return False
 
 
+def _focus_existing() -> bool:
+    """Bring an already-open panel window to the front instead of opening another."""
+    try:
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        found = []
+        proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def visit(h, _):
+            n = u.GetWindowTextLengthW(h)
+            if n and u.IsWindowVisible(h):
+                b = ctypes.create_unicode_buffer(n + 1)
+                u.GetWindowTextW(h, b, n + 1)
+                if b.value.startswith("JARVIS Mark LVIII"):
+                    found.append(h)
+            return True
+
+        u.EnumWindows(proto(visit), 0)
+        if not found:
+            return False
+        h = found[0]
+        if u.IsIconic(h):
+            u.ShowWindow(h, 9)
+        u.keybd_event(0x12, 0, 0, 0); u.keybd_event(0x12, 0, 2, 0)
+        u.SetForegroundWindow(h)
+        return True
+    except Exception:
+        return False
+
+
 def open_window() -> None:
-    _open_window()
+    if not _focus_existing():
+        _open_window()
 
 
 def _open_window() -> None:
@@ -325,4 +356,4 @@ def start(open_window: bool = True) -> None:
     threading.Thread(target=_stats_loop, daemon=True, name="holo-stats").start()
     print(f"[Holo] 🌐 Interfaz holográfica en http://127.0.0.1:{PORT}/")
     if open_window:
-        _open_window()
+        open_window_ = globals()["open_window"]; open_window_()

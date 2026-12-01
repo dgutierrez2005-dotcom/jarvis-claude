@@ -17,9 +17,12 @@ Está basado en **[Mark LVII de FatihMakes](https://github.com/FatihMakes/Mark-L
   y lo envía solo.
 - **Holograma flotante**: un núcleo animado y transparente que reacciona cuando hablas,
   piensas o habla JARVIS. Lo puedes arrastrar a cualquier lado y cambiarle el tamaño con la rueda del mouse.
-  Con doble clic se abre el panel completo, con memoria, herramientas, CPU/RAM y una caja de texto.
+- **Panel holográfico** (se abre al iniciar, con doble clic en el holograma o desde la barra
+  de tareas): memoria, herramientas, CPU/RAM/batería, lo que ve en pantalla y una caja de texto.
 - **Di "detente"** (o "stop", "cállate", "silencio", "basta") mientras habla y se calla
   al instante. Lo reconoce sin internet, con Vosk.
+- **Anti-eco**: cuando le hablas encima, JARVIS baja su volumen al 20 % para oírte, y
+  su propio eco nunca puede detenerlo. Con audífonos funciona todavía mejor.
 - **Ve tu pantalla** cada pocos segundos, para saber en qué estás.
 - **Aprende**: guarda solo lo que le cuentas, y Claude también puede guardar datos en su memoria.
 - **Control por gestos** con la cámara: mover el mouse, clic, scroll, volumen y pausa.

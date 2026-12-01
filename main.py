@@ -633,9 +633,14 @@ class JarvisLive:
         self._ptt                  = None    # core.hotkey.PushToTalk
         self._out_level            = 0.0     # level of the audio being played right now
         self._echo                 = EchoGuard()
+        self._user_run             = 0       # consecutive mic blocks judged "user, not echo"
+        self._duck_until           = 0.0     # monotonic: play at low volume until then
+        self._user_voice_until     = 0.0     # monotonic: stop words accepted until then
         try:
             from core.stop_word import StopListener
-            self._stop_listener = StopListener(self._voice_stop, SEND_SAMPLE_RATE)
+            self._stop_listener = StopListener(
+                self._voice_stop, SEND_SAMPLE_RATE,
+                gate=lambda: time.monotonic() < self._user_voice_until)
             if not self._stop_listener.ok:
                 self._stop_listener = None
         except Exception as _e:
@@ -1880,16 +1885,22 @@ class JarvisLive:
             if jarvis_speaking:
                 # Nothing is streamed while JARVIS talks — but a tiny offline
                 # listener hears "detente / stop / cállate" and cuts it off.
+                # Is that a different voice on top of our echo? Two blocks in a
+                # row (~130 ms) count as the user talking: JARVIS ducks to 20 %
+                # volume so the user is heard clearly, and the stop listener is
+                # allowed to act. Echo alone can never stop JARVIS.
+                try:
+                    mine = self._echo.is_user_speech(
+                        indata, SEND_SAMPLE_RATE, _pcm_level(indata))
+                except Exception:
+                    mine = False
+                self._user_run = (self._user_run + 1) if mine else 0
+                if self._user_run >= max(2, self._echo.required_blocks):
+                    _now = time.monotonic()
+                    self._duck_until = _now + 2.0
+                    self._user_voice_until = _now + 2.5
                 if self._stop_listener is not None:
-                    # Only blocks the echo guard says are a DIFFERENT voice reach
-                    # the listener; our own echo goes in as silence, so JARVIS
-                    # cannot stop itself by saying something like "basta".
-                    try:
-                        mine = self._echo.is_user_speech(
-                            indata, SEND_SAMPLE_RATE, _pcm_level(indata))
-                    except Exception:
-                        mine = False
-                    self._stop_listener.feed(indata if mine else np.zeros_like(indata))
+                    self._stop_listener.feed(indata)
                 # Nothing is streamed while JARVIS talks.
                 #
                 # Interrupting by voice used to live here: `EchoGuard` can pick a
@@ -2280,6 +2291,14 @@ class JarvisLive:
                 except Exception:
                     pass
 
+                # Ducking: while the user talks over JARVIS, play at 20 %.
+                if time.monotonic() < self._duck_until:
+                    try:
+                        _pcm = np.frombuffer(bytes(batch), dtype=np.int16)
+                        batch = bytearray((_pcm.astype(np.float32) * 0.2)
+                                          .astype(np.int16).tobytes())
+                    except Exception:
+                        pass
                 try:
                     await asyncio.to_thread(stream.write, bytes(batch))
                 except (RuntimeError, asyncio.CancelledError):
@@ -3130,7 +3149,7 @@ def main():
     try:
         _holo.attach(ui, (_cfg0.get("assistant_name") or "JARVIS").strip())
         # The full web panel opens on demand (double-click the hologram).
-        _holo.start(open_window=bool(_cfg0.get("holo_panel_on_start", False)))
+        _holo.start(open_window=bool(_cfg0.get("holo_panel_on_start", True)))
         # Holographic-only: a floating, draggable hologram is the interface; the
         # classic window stays minimised (not painted) as a fallback.
         if (_cfg0.get("holo_ui", True) and _cfg0.get("holo_only", True)
@@ -3138,9 +3157,27 @@ def main():
             from gui.holo_orb import HoloOrb
             from PyQt6.QtWidgets import QApplication as _QA
 
+            from PyQt6.QtCore import QObject, QEvent, QTimer
+            _classic_ok = {"v": False}
+
             def _show_classic():
+                _classic_ok["v"] = True
                 ui._win.showNormal(); ui._win.raise_(); ui._win.activateWindow()
 
+            class _ToPanel(QObject):
+                """Restoring the classic window (taskbar click) shows the
+                holographic panel instead, unless asked for from the menu."""
+                def eventFilter(self, obj, ev):
+                    if (ev.type() == QEvent.Type.WindowStateChange
+                            and not obj.isMinimized() and not _classic_ok["v"]):
+                        QTimer.singleShot(0, obj.showMinimized)
+                        threading.Thread(target=_holo.open_window, daemon=True).start()
+                    elif ev.type() == QEvent.Type.WindowStateChange and obj.isMinimized():
+                        _classic_ok["v"] = False
+                    return False
+
+            holder["to_panel"] = _ToPanel()
+            ui._win.installEventFilter(holder["to_panel"])
             holder["orb"] = HoloOrb(_holo, on_quit=_QA.quit, on_show_classic=_show_classic)
             holder["orb"].show()
             ui._win.showMinimized()

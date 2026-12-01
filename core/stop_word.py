@@ -25,8 +25,12 @@ _MODEL_DIR = Path(__file__).resolve().parent.parent / "config" / "vosk-model-sma
 
 
 class StopListener:
-    def __init__(self, on_stop: Callable[[], None], sample_rate: int = 16000):
+    def __init__(self, on_stop: Callable[[], None], sample_rate: int = 16000,
+                 gate: Callable[[], bool] | None = None):
         self._on_stop = on_stop
+        # gate() says whether the user's own voice was heard just now; a stop
+        # word recognised while only our echo was playing is ignored.
+        self._gate = gate
         self._rate = sample_rate
         self._q: queue.Queue = queue.Queue(maxsize=200)
         self._reset = threading.Event()
@@ -90,6 +94,10 @@ class StopListener:
                     text = json.loads(rec.PartialResult()).get("partial", "")
                     hit = False   # partials misfire on ordinary speech; finals only
             except Exception:
+                continue
+            if text and hit and self._gate is not None and not self._gate():
+                print(f"[Stop] (ignorado: '{text}' sonó como eco)")
+                rec = self._new()
                 continue
             if text and hit:
                 print(f"[Stop] 🛑 '{text}' → stop")
