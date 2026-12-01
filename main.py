@@ -59,6 +59,7 @@ import numpy as np
 from google import genai
 from google.genai import types
 from ui import JarvisUI
+from core import holo_bridge as _holo
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
     save_session_summary, pop_last_session,
@@ -632,6 +633,14 @@ class JarvisLive:
         self._ptt                  = None    # core.hotkey.PushToTalk
         self._out_level            = 0.0     # level of the audio being played right now
         self._echo                 = EchoGuard()
+        try:
+            from core.stop_word import StopListener
+            self._stop_listener = StopListener(self._voice_stop, SEND_SAMPLE_RATE)
+            if not self._stop_listener.ok:
+                self._stop_listener = None
+        except Exception as _e:
+            print(f"[Stop] ⚠️  {_e!r}")
+            self._stop_listener = None
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
         # speaking flag drops. Streaming the microphone during that gap is how an
@@ -1242,9 +1251,12 @@ class JarvisLive:
 
     def set_speaking(self, value: bool):
         with self._speaking_lock:
+            was = self._is_speaking
             self._is_speaking = value
         if value:
             self._tail_until = 0.0
+            if not was and getattr(self, "_stop_listener", None) is not None:
+                self._stop_listener.reset()
         else:
             # Hold the guard open across the device's own output latency plus a
             # margin for the room. The microphone is NOT muted during it — the
@@ -1326,6 +1338,17 @@ class JarvisLive:
             self.ui.set_state(state)
         except Exception:
             pass
+
+    def _voice_stop(self) -> None:
+        """'Detente' heard while speaking: same as pressing STOP."""
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        if speaking:
+            self.interrupt()
+            try:
+                self.ui.set_state("LISTENING")
+            except Exception:
+                pass
 
     def interrupt(self) -> None:
         """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
@@ -1576,6 +1599,7 @@ class JarvisLive:
         args = dict(fc.args or {})
 
         print(f"[JARVIS] 🔧 {name}  {args}")
+        _holo.tool_started(name, args)
         _t_tool = time.monotonic()
         self.ui.set_state("THINKING")
 
@@ -1587,6 +1611,7 @@ class JarvisLive:
             if key and value:
                 update_memory({category: {key: {"value": value}}})
                 print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
+                _holo.memory_saved(category, key, value)
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
             return types.FunctionResponse(
@@ -1753,6 +1778,7 @@ class JarvisLive:
             traceback.print_exc()
             self.speak_error(name, e)
 
+        _holo.tool_finished(name, result if isinstance(result, str) else "")
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
 
@@ -1792,6 +1818,36 @@ class JarvisLive:
                 )
             )
 
+    async def _watch_screen(self):
+        """Continuous screen viewing: stream a small frame every few seconds as
+        realtime video (no turn is started), skipping frames that did not
+        change, so JARVIS always knows what is on screen."""
+        import hashlib
+        from core import screen_watch as _sw
+        loop = asyncio.get_event_loop()
+        last = None
+        announced = False
+        while True:
+            await asyncio.sleep(_sw.INTERVAL_S)
+            try:
+                if not (_sw.enabled() and self.session) or self._vision_busy:
+                    continue
+                frame = await loop.run_in_executor(None, _sw.grab_frame)
+                if not frame:
+                    continue
+                digest = hashlib.md5(frame).digest()
+                if digest == last:
+                    continue
+                last = digest
+                await self.session.send_realtime_input(
+                    video=types.Blob(data=frame, mime_type="image/jpeg"))
+                if not announced:
+                    print("[Vision] 👁️  Continuous screen viewing ON")
+                    announced = True
+            except Exception as e:
+                print(f"[Vision] ⚠️  screen watch: {e}")
+                await asyncio.sleep(10)
+
     async def _listen_audio(self):
         print("[JARVIS] 🎤 Mic started")
         loop = asyncio.get_event_loop()
@@ -1822,6 +1878,18 @@ class JarvisLive:
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
+                # Nothing is streamed while JARVIS talks — but a tiny offline
+                # listener hears "detente / stop / cállate" and cuts it off.
+                if self._stop_listener is not None:
+                    # Only blocks the echo guard says are a DIFFERENT voice reach
+                    # the listener; our own echo goes in as silence, so JARVIS
+                    # cannot stop itself by saying something like "basta".
+                    try:
+                        mine = self._echo.is_user_speech(
+                            indata, SEND_SAMPLE_RATE, _pcm_level(indata))
+                    except Exception:
+                        mine = False
+                    self._stop_listener.feed(indata if mine else np.zeros_like(indata))
                 # Nothing is streamed while JARVIS talks.
                 #
                 # Interrupting by voice used to live here: `EchoGuard` can pick a
@@ -2867,6 +2935,7 @@ class JarvisLive:
                     tg.create_task(self._watch_reconnect())
                     tg.create_task(self._watch_stall())
                     tg.create_task(self._send_realtime())
+                    tg.create_task(self._watch_screen())
                     tg.create_task(self._listen_audio())
                     tg.create_task(self._receive_audio())
                     tg.create_task(self._play_audio())
@@ -3050,8 +3119,33 @@ def _exit_process(code: int = 0) -> None:
 
 
 def main():
+    from memory.config_manager import load_api_keys as _lak
+    _cfg0 = _lak()
+    # Already running? Just bring the holographic window back and leave.
+    if _cfg0.get("holo_ui", True) and _holo.already_running():
+        _holo.open_window()      # already running: just bring the panel up
+        return
     ui = JarvisUI("face.png")
     holder: dict = {}
+    try:
+        _holo.attach(ui, (_cfg0.get("assistant_name") or "JARVIS").strip())
+        # The full web panel opens on demand (double-click the hologram).
+        _holo.start(open_window=bool(_cfg0.get("holo_panel_on_start", False)))
+        # Holographic-only: a floating, draggable hologram is the interface; the
+        # classic window stays minimised (not painted) as a fallback.
+        if (_cfg0.get("holo_ui", True) and _cfg0.get("holo_only", True)
+                and _cfg0.get("gemini_api_key")):
+            from gui.holo_orb import HoloOrb
+            from PyQt6.QtWidgets import QApplication as _QA
+
+            def _show_classic():
+                ui._win.showNormal(); ui._win.raise_(); ui._win.activateWindow()
+
+            holder["orb"] = HoloOrb(_holo, on_quit=_QA.quit, on_show_classic=_show_classic)
+            holder["orb"].show()
+            ui._win.showMinimized()
+    except Exception as _e:
+        print(f"[Holo] ⚠️  {_e!r}")
 
     def runner():
         ui.wait_for_api_key()
