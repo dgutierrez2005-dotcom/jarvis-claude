@@ -552,6 +552,16 @@ TOOL_DECLARATIONS = [
     },
 ]
 
+def _brain_mode() -> bool:
+    """True when Claude (plugins/claude_brain.py) makes every decision."""
+    try:
+        from memory.config_manager import get_plugin_enabled
+        return (Path(__file__).with_name("plugins").joinpath("claude_brain.py").exists()
+                and get_plugin_enabled("claude_brain"))
+    except Exception:
+        return False
+
+
 class _ReconnectSignal(Exception):
     """Raised inside the session TaskGroup to force a clean, voluntary reconnect
     (e.g. the user picked a new voice — the voice is fixed at connect time, so
@@ -636,6 +646,9 @@ class JarvisLive:
         self._user_run             = 0       # consecutive mic blocks judged "user, not echo"
         self._duck_until           = 0.0     # monotonic: play at low volume until then
         self._user_voice_until     = 0.0     # monotonic: stop words accepted until then
+        # Lets background work (Claude's answers) make JARVIS speak later.
+        from core import voice_out as _voice_out
+        _voice_out.attach(self.speak)
         try:
             from core.stop_word import StopListener
             self._stop_listener = StopListener(
@@ -1477,6 +1490,16 @@ class JarvisLive:
                                   else getattr(d, "name", "")) not in _blocked]
                 print(f"[JARVIS] {len(_blocked)} tool(s) withheld — "
                       f"this engine cannot serve them")
+
+        # Brain mode: Claude decides everything, so the voice model only gets the
+        # tool that hands requests to Claude (and the one that turns JARVIS off).
+        # Told in words, it still answered on its own with its other tools.
+        if _brain_mode():
+            _keep = {"claude_brain", "shutdown_jarvis"}
+            _all_decls = [d for d in _all_decls
+                          if (d.get("name") if isinstance(d, dict)
+                              else getattr(d, "name", "")) in _keep]
+            print(f"[JARVIS] 🧠 Brain mode: Claude decides — tools: {sorted(_keep)}")
 
         _names = {(d.get("name") if isinstance(d, dict) else getattr(d, "name", ""))
                   for d in _all_decls}
@@ -2322,6 +2345,8 @@ class JarvisLive:
                     shown on the UI content panel. Waits for turn_complete event
                     instead of a fixed sleep so there is no unnecessary gap.
         """
+        if _brain_mode():
+            return          # Claude speaks when spoken to; no news briefing
         memory   = load_memory()
         identity = memory.get("identity", {})
 

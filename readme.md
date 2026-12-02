@@ -46,6 +46,27 @@ Después hay dos pasos que solo puedes hacer tú:
 Opcional: instala la [app de escritorio de Claude](https://claude.ai/download) para usar
 "escríbele a Claude".
 
+## Claude como JARVIS (modo cerebro)
+
+En este modo Claude toma todas las decisiones. JARVIS solo escucha, muestra el holograma
+y lee las respuestas en voz alta. Cada cosa que dices llega como mensaje `[JARVIS voz] …`
+a una sesión fija llamada **JARVIS** en la app de escritorio de Claude. Ahí Claude actúa con
+todas sus herramientas: tu pantalla, el mouse, el navegador, los archivos y los conectores.
+Puedes leer toda la conversación en la app o en el celular con Control remoto.
+
+Para activarlo:
+
+1. Crea la carpeta `cerebro` al lado de la carpeta del programa y copia dentro
+   [docs/cerebro-CLAUDE.md](docs/cerebro-CLAUDE.md) con el nombre `CLAUDE.md`.
+2. En la app de Claude (pestaña Code), abre una sesión nueva en la carpeta `cerebro`
+   y llámala JARVIS.
+3. Copia el enlace de la sesión (`claude://claude.ai/epitaxy/local_…`) y ponlo en
+   `config/api_keys.json` como `"brain_session_link"`.
+
+Si el plugin `claude_brain` está activo, JARVIS entra en modo cerebro y solo le deja a la voz
+la herramienta que le pasa los pedidos a Claude. Los permisos que pide Claude los
+apruebas tú en la app.
+
 ## Cómo se usa
 
 | Dices | Qué pasa |
